@@ -29,19 +29,41 @@ public class Recipes extends Screen {
 
     private int listX() { return width / 2 + 6; }
     private int columns() { return Math.max(1, (width - listX() - 8) / 18); }
-    private int rows() { return Math.max(1, (height - 76) / 18); }
+    private int rows() { return Math.max(1, (height - 100) / 18); }
 
-    /** Список открытых предметов с учётом поиска. */
+    private static final String[] MODES = {"Открытые", "Неоткрытые", "Все"};
+    private static int mode;
+
+    private static String plain(String text) { return text.toLowerCase(Locale.ROOT).replace('ё', 'е').trim(); }
+
+    /**
+     * Поиск: слова в любом порядке, е = ё, по русскому названию или английскому id.
+     * Сначала точные совпадения, потом начало названия, потом всё остальное.
+     */
     private void filter() {
         items.clear();
-        String q = query.toLowerCase(Locale.ROOT);
-        for (String id : KNOWN) {
-            if (id.isEmpty()) continue;
-            Item item = BuiltInRegistries.ITEM.get(ResourceLocation.parse(id));
+        Set<Item> craftable = new HashSet<>();
+        for (RecipeHolder<?> h : minecraft.level.getRecipeManager().getRecipes())
+            if (h.value() instanceof ShapedRecipe || h.value() instanceof ShapelessRecipe)
+                craftable.add(h.value().getResultItem(minecraft.level.registryAccess()).getItem());
+        String q = plain(query);
+        Map<ItemStack, Integer> rank = new HashMap<>();
+        for (Item item : BuiltInRegistries.ITEM) {
             ItemStack stack = new ItemStack(item);
-            if (!stack.isEmpty() && stack.getHoverName().getString().toLowerCase(Locale.ROOT).contains(q)) items.add(stack);
+            if (stack.isEmpty()) continue;
+            boolean open = known(stack);
+            if (mode == 0 && !open) continue;
+            if (mode == 1 && (open || !craftable.contains(item))) continue;
+            if (mode == 2 && !open && !craftable.contains(item)) continue;
+            String name = plain(stack.getHoverName().getString());
+            String text = name + " " + BuiltInRegistries.ITEM.getKey(item).getPath().replace('_', ' ');
+            boolean match = true;
+            for (String word : q.split(" +")) if (!text.contains(word)) match = false;
+            if (!match) continue;
+            rank.put(stack, name.equals(q) ? 0 : name.startsWith(q) ? 1 : name.contains(q) ? 2 : 3);
+            items.add(stack);
         }
-        items.sort(Comparator.comparing((ItemStack s) -> s.getHoverName().getString()));
+        items.sort(Comparator.<ItemStack>comparingInt(rank::get).thenComparing(i -> i.getHoverName().getString()));
     }
 
     private void select(ItemStack stack, boolean asIngredient) {
@@ -71,6 +93,15 @@ public class Recipes extends Screen {
         search.setValue(query);
         search.setResponder(text -> { query = text; itemPage = 0; filter(); });
         addRenderableWidget(search);
+        setInitialFocus(search);  // можно сразу печатать
+
+        addRenderableWidget(Button.builder(Component.literal("Список: " + MODES[mode]), b -> {
+            mode = (mode + 1) % MODES.length;
+            itemPage = 0;
+            b.setMessage(Component.literal("Список: " + MODES[mode]));
+            filter();
+        }).bounds(listX(), 45, Math.max(60, width - listX() - 10), 20).build());
+        button("✕", listX() - 22, 23, 20, () -> search.setValue(""));
 
         button("◀", listX(), height - 26, 24, () -> itemPage--);
         button("▶", width - 34, height - 26, 24, () -> itemPage++);
@@ -125,8 +156,21 @@ public class Recipes extends Screen {
         int pages = Math.max(1, (items.size() + perPage - 1) / perPage);
         itemPage = Math.max(0, Math.min(itemPage, pages - 1));
         for (int n = 0; n < perPage && itemPage * perPage + n < items.size(); n++)
-            slot(g, items.get(itemPage * perPage + n), listX() + n % columns() * 18, 48 + n / columns() * 18, mouseX, mouseY);
+        {
+            ItemStack stack = items.get(itemPage * perPage + n);
+            int x = listX() + n % columns() * 18, y = 70 + n / columns() * 18;
+            slot(g, stack, x, y, mouseX, mouseY);
+            if (!known(stack)) {  // неоткрытые затемнены
+                g.pose().pushPose();
+                g.pose().translate(0, 0, 200);
+                g.fill(x, y, x + 17, y + 17, 0xA0120E1F);
+                g.drawString(font, "?", x + 10, y + 8, 0xFFFF8A5C, true);
+                g.pose().popPose();
+            }
+        }
         g.drawCenteredString(font, (itemPage + 1) + "/" + pages, (listX() + width - 10) / 2, height - 20, 0xFFB9B0D6);
+
+        if (items.isEmpty()) g.drawCenteredString(font, "Ничего не найдено", (listX() + width - 10) / 2, 78, 0xFFB9B0D6);
 
         // слева: рецепт выбранного предмета
         int center = width / 4;
@@ -158,11 +202,19 @@ public class Recipes extends Screen {
     }
 
     @Override
+    public boolean mouseScrolled(double mx, double my, double dx, double dy) {
+        int step = dy > 0 ? -1 : 1;
+        if (mx >= listX()) itemPage += step;
+        else recipePage += step;
+        return true;
+    }
+
+    @Override
     public boolean mouseClicked(double mx, double my, int button) {
         if (super.mouseClicked(mx, my, button)) return true;
         if (button > 1) return false;
         // клик по списку справа
-        int column = (int) Math.floor((mx - listX()) / 18), row = (int) Math.floor((my - 48) / 18);
+        int column = (int) Math.floor((mx - listX()) / 18), row = (int) Math.floor((my - 70) / 18);
         if (column >= 0 && column < columns() && row >= 0 && row < rows()) {
             int index = itemPage * columns() * rows() + row * columns() + column;
             if (index < items.size()) { select(items.get(index), button == 1); return true; }
