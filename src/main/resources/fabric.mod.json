@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "netak",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "name": "Всё не то, чем кажется",
   "description": "Каждый блок и моб в этом мире скрывает секрет",
   "environment": "*",
