@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "netak",
+  "version": "1.0.0",
+  "name": "Всё не то, чем кажется",
+  "description": "Каждый блок и моб в этом мире скрывает секрет",
+  "environment": "*",
+  "entrypoints": { "main": ["ru.netak.Netak"], "client": ["ru.netak.NetakClient"] },
+  "depends": { "minecraft": "1.21.1", "fabricloader": ">=0.16.0", "fabric-api": "*", "java": ">=21" }
+}
