@@ -2,238 +2,321 @@ package ru.netak;
 
 import java.util.*;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.*;
 
-/** Рецепты как в JEI: ЛКМ по предмету: как сделать, ПКМ: где используется. */
+/**
+ * Окно рецептов. Справа предметы, слева крафты выбранного предмета,
+ * разделённые на открытые и неоткрытые. ЛКМ: как сделать, ПКМ: где нужен.
+ */
 public class Recipes extends Screen {
     static final Set<String> KNOWN = new HashSet<>();
+
+    private static final int BG = 0xF4140F24, PANEL = 0xFF1E1835, CARD = 0xFF282046, SLOT = 0xFF3A3062;
+    private static final int PURPLE = 0xFFB57BFF, TEAL = 0xFF5EEAD4, GOLD = 0xFFFFD76A, ORANGE = 0xFFFF8A5C, GREY = 0xFF9C93BC;
+    private static final String[] FILTERS = {"Все", "Открытые", "Новые"};
+
+    // запоминается между открытиями окна
     private static String query = "";
+    private static int filter;
+    private static Item selected;
+    private static boolean uses;
+
+    private record Hit(int x, int y, int w, int h, Runnable left, Runnable right) {}
+    private final List<Hit> hits = new ArrayList<>();
     private final List<ItemStack> items = new ArrayList<>();
-    private final List<Recipe<?>> shown = new ArrayList<>();
-    private ItemStack selected = ItemStack.EMPTY;
-    private boolean uses;
-    private int itemPage, recipePage;
+    private final List<Recipe<?>> open = new ArrayList<>(), closed = new ArrayList<>();
+    private EditBox search;
+    private boolean showClosed;
+    private int itemPage, cardPage;
     private ItemStack hover = ItemStack.EMPTY;
+    private int mx, my;
 
     Recipes() { super(Component.literal("Рецепты")); }
 
+    // ---------- данные ----------
+
     private static boolean known(ItemStack s) { return KNOWN.contains(BuiltInRegistries.ITEM.getKey(s.getItem()).toString()); }
-
-    private int listX() { return width / 2 + 6; }
-    private int columns() { return Math.max(1, (width - listX() - 8) / 18); }
-    private int rows() { return Math.max(1, (height - 100) / 18); }
-
-    private static final String[] MODES = {"Открытые", "Неоткрытые", "Все"};
-    private static int mode;
 
     private static String plain(String text) { return text.toLowerCase(Locale.ROOT).replace('ё', 'е').trim(); }
 
-    /**
-     * Поиск: слова в любом порядке, е = ё, по русскому названию или английскому id.
-     * Сначала точные совпадения, потом начало названия, потом всё остальное.
-     */
-    private void filter() {
-        items.clear();
-        Set<Item> craftable = new HashSet<>();
+    private List<Recipe<?>> crafting() {
+        List<Recipe<?>> list = new ArrayList<>();
         for (RecipeHolder<?> h : minecraft.level.getRecipeManager().getRecipes())
-            if (h.value() instanceof ShapedRecipe || h.value() instanceof ShapelessRecipe)
-                craftable.add(h.value().getResultItem(minecraft.level.registryAccess()).getItem());
+            if (h.value() instanceof ShapedRecipe || h.value() instanceof ShapelessRecipe) list.add(h.value());
+        return list;
+    }
+
+    private ItemStack result(Recipe<?> r) { return r.getResultItem(minecraft.level.registryAccess()); }
+
+    /** Крафт открыт, когда вы держали в руках все его ингредиенты. */
+    private static boolean opened(Recipe<?> r) {
+        for (Ingredient i : r.getIngredients()) {
+            if (i.isEmpty()) continue;
+            if (Arrays.stream(i.getItems()).noneMatch(Recipes::known)) return false;
+        }
+        return true;
+    }
+
+    private void filterItems() {
+        items.clear();
+        Set<Item> useful = new HashSet<>();
+        for (Recipe<?> r : crafting()) useful.add(result(r).getItem());
         String q = plain(query);
         Map<ItemStack, Integer> rank = new HashMap<>();
         for (Item item : BuiltInRegistries.ITEM) {
             ItemStack stack = new ItemStack(item);
             if (stack.isEmpty()) continue;
-            boolean open = known(stack);
-            if (mode == 0 && !open) continue;
-            if (mode == 1 && (open || !craftable.contains(item))) continue;
-            if (mode == 2 && !open && !craftable.contains(item)) continue;
+            boolean have = known(stack);
+            if (!have && !useful.contains(item)) continue;
+            if (filter == 1 && !have || filter == 2 && have) continue;
             String name = plain(stack.getHoverName().getString());
             String text = name + " " + BuiltInRegistries.ITEM.getKey(item).getPath().replace('_', ' ');
-            boolean match = true;
-            for (String word : q.split(" +")) if (!text.contains(word)) match = false;
-            if (!match) continue;
-            rank.put(stack, name.equals(q) ? 0 : name.startsWith(q) ? 1 : name.contains(q) ? 2 : 3);
+            if (!Arrays.stream(q.split(" +")).allMatch(text::contains)) continue;
+            int match = name.equals(q) ? 0 : name.startsWith(q) ? 1 : name.contains(q) ? 2 : 3;
+            rank.put(stack, q.isEmpty() ? (have ? 0 : 1) : match);
             items.add(stack);
         }
         items.sort(Comparator.<ItemStack>comparingInt(rank::get).thenComparing(i -> i.getHoverName().getString()));
     }
 
-    private void select(ItemStack stack, boolean asIngredient) {
-        selected = stack.copy();
-        uses = asIngredient;
-        recipePage = 0;
-        shown.clear();
-        for (RecipeHolder<?> h : minecraft.level.getRecipeManager().getRecipes()) {
-            Recipe<?> r = h.value();
-            if (!(r instanceof ShapedRecipe) && !(r instanceof ShapelessRecipe)) continue;
-            if (asIngredient) {
-                for (Ingredient i : r.getIngredients())
-                    if (i.test(stack)) { shown.add(r); break; }
-            } else if (r.getResultItem(minecraft.level.registryAccess()).is(stack.getItem())) {
-                shown.add(r);
-            }
+    private void findRecipes() {
+        open.clear();
+        closed.clear();
+        cardPage = 0;
+        if (selected == null) return;
+        ItemStack stack = new ItemStack(selected);
+        for (Recipe<?> r : crafting()) {
+            boolean fits = uses ? r.getIngredients().stream().anyMatch(i -> i.test(stack)) : result(r).is(selected);
+            if (fits) (opened(r) ? open : closed).add(r);
         }
+        showClosed = open.isEmpty() && !closed.isEmpty();
     }
 
-    private void button(String label, int x, int y, int w, Runnable action) {
-        addRenderableWidget(Button.builder(Component.literal(label), b -> action.run()).bounds(x, y, w, 20).build());
+    private void select(Item item, boolean asIngredient) {
+        selected = item;
+        uses = asIngredient;
+        findRecipes();
     }
+
+    // ---------- размеры окна ----------
+
+    private int winX() { return Math.max(4, (width - 620) / 2); }
+    private int winY() { return Math.max(4, (height - 360) / 2); }
+    private int winW() { return width - winX() * 2; }
+    private int winH() { return height - winY() * 2; }
+    private int sideW() { return Math.max(110, winW() * 34 / 100); }
+    private int sideX() { return winX() + winW() - sideW() - 6; }
 
     @Override
     protected void init() {
-        EditBox search = new EditBox(font, listX(), 24, Math.max(60, width - listX() - 10), 18, Component.literal("Поиск"));
+        search = new EditBox(font, sideX() + 18, winY() + 29, sideW() - 34, 12, Component.literal("Поиск"));
+        search.setBordered(false);
         search.setValue(query);
-        search.setResponder(text -> { query = text; itemPage = 0; filter(); });
-        addRenderableWidget(search);
-        setInitialFocus(search);  // можно сразу печатать
-
-        addRenderableWidget(Button.builder(Component.literal("Список: " + MODES[mode]), b -> {
-            mode = (mode + 1) % MODES.length;
-            itemPage = 0;
-            b.setMessage(Component.literal("Список: " + MODES[mode]));
-            filter();
-        }).bounds(listX(), 45, Math.max(60, width - listX() - 10), 20).build());
-        button("✕", listX() - 22, 23, 20, () -> search.setValue(""));
-
-        button("◀", listX(), height - 26, 24, () -> itemPage--);
-        button("▶", width - 34, height - 26, 24, () -> itemPage++);
-        int center = width / 4;
-        button("◀", center - 70, height - 26, 24, () -> recipePage--);
-        button("▶", center + 46, height - 26, 24, () -> recipePage++);
-        button("Как сделать", center - 82, 44, 80, () -> { if (!selected.isEmpty()) select(selected, false); });
-        button("Где нужен", center + 2, 44, 80, () -> { if (!selected.isEmpty()) select(selected, true); });
-        filter();
+        search.setResponder(text -> { query = text; itemPage = 0; filterItems(); });
+        addWidget(search);  // рисуется вручную, поверх панелей
+        setInitialFocus(search);
+        filterItems();
+        findRecipes();
     }
 
-    /** Ячейка с предметом. stack == null: ещё не открыто. */
-    private void slot(GuiGraphics g, ItemStack stack, int x, int y, int mouseX, int mouseY) {
-        boolean over = mouseX >= x && mouseX < x + 18 && mouseY >= y && mouseY < y + 18;
-        g.fill(x, y, x + 17, y + 17, over ? 0xFF6A4FA8 : 0xFF342B52);
+    // ---------- рисование ----------
+
+    private static void round(GuiGraphics g, int x, int y, int w, int h, int color) {
+        g.fill(x + 2, y, x + w - 2, y + 1, color);
+        g.fill(x + 1, y + 1, x + w - 1, y + 2, color);
+        g.fill(x, y + 2, x + w, y + h - 2, color);
+        g.fill(x + 1, y + h - 2, x + w - 1, y + h - 1, color);
+        g.fill(x + 2, y + h - 1, x + w - 2, y + h, color);
+    }
+
+    private boolean over(int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
+
+    private void tab(GuiGraphics g, String text, int x, int y, int w, boolean active, int accent, Runnable action) {
+        round(g, x, y, w, 15, active ? accent : over(x, y, w, 15) ? SLOT : CARD);
+        String label = font.plainSubstrByWidth(text, w - 4);
+        g.drawString(font, label, x + (w - font.width(label)) / 2, y + 4, active ? 0xFF140F24 : 0xFFE9E4F7, false);
+        hits.add(new Hit(x, y, w, 15, action, action));
+    }
+
+    /** Ячейка предмета. stack == null: ингредиент ещё не открыт. */
+    private void slot(GuiGraphics g, ItemStack stack, int x, int y) {
+        boolean hovered = over(x, y, 17, 17);
+        round(g, x, y, 17, 17, hovered ? PURPLE : SLOT);
         if (stack == null) {
-            g.drawString(font, "?", x + 6, y + 5, 0xFFFF8A5C, false);
-        } else if (!stack.isEmpty()) {
-            g.renderItem(stack, x, y);
-            if (stack.getCount() > 1) g.drawString(font, "x" + stack.getCount(), x + 20, y + 5, 0xFFFFFFFF, false);
-            if (over) hover = stack;
+            g.drawString(font, "?", x + 6, y + 5, ORANGE, true);
+            return;
         }
+        if (stack.isEmpty()) return;
+        g.renderItem(stack, x, y);
+        g.renderItemDecorations(font, stack, x, y);
+        if (hovered) hover = stack;
+        Item item = stack.getItem();
+        hits.add(new Hit(x, y, 17, 17, () -> select(item, false), () -> select(item, true)));
     }
 
-    /** Предмет в каждой ячейке сетки 3x3 выбранного рецепта. */
-    private ItemStack[] grid(Recipe<?> r) {
+    private void card(GuiGraphics g, Recipe<?> r, int x, int y, int w, int h) {
+        boolean full = opened(r);
+        int accent = full ? TEAL : ORANGE;
+        round(g, x, y, w, h, accent);
+        round(g, x + 1, y + 1, w - 2, h - 2, CARD);
+        g.fillGradient(x + 2, y + 2, x + w - 2, y + 14, (accent & 0x00FFFFFF) | 0x38000000, 0x00000000);
+
+        int bx = x + (w - 98) / 2, by = y + (h - 54) / 2;
+        int columns = r instanceof ShapedRecipe s ? s.getWidth() : 3;
         ItemStack[] grid = new ItemStack[9];
         Arrays.fill(grid, ItemStack.EMPTY);
-        int w = r instanceof ShapedRecipe s ? s.getWidth() : 3;
         var list = r.getIngredients();
         for (int i = 0; i < list.size(); i++) {
             ItemStack[] options = list.get(i).getItems();
-            int at = (i / w) * 3 + i % w;
+            int at = (i / columns) * 3 + i % columns;
             if (options.length == 0 || at > 8) continue;
-            grid[at] = null;
-            for (ItemStack o : options) if (known(o)) { grid[at] = o; break; }
+            grid[at] = Arrays.stream(options).filter(Recipes::known).findFirst().orElse(null);
         }
-        return grid;
+        for (int n = 0; n < 9; n++) slot(g, grid[n], bx + n % 3 * 18, by + n / 3 * 18);
+        g.drawString(font, "➜", bx + 61, by + 23, accent, true);
+        ItemStack out = result(r);
+        slot(g, full || known(out) ? out : null, bx + 78, by + 18);
     }
-
-    private static int gridY(int n) { return 90 + n / 3 * 18; }
-    private int gridX(int n) { return width / 4 - 64 + n % 3 * 18; }
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         super.render(g, mouseX, mouseY, delta);
+        mx = mouseX;
+        my = mouseY;
+        hits.clear();
         hover = ItemStack.EMPTY;
-        g.drawCenteredString(font, "✦ РЕЦЕПТЫ ✦", width / 2, 8, 0xFFFFD76A);
+        int x = winX(), y = winY(), w = winW(), h = winH();
 
-        // справа: все открытые предметы
-        int perPage = columns() * rows();
-        int pages = Math.max(1, (items.size() + perPage - 1) / perPage);
-        itemPage = Math.max(0, Math.min(itemPage, pages - 1));
-        for (int n = 0; n < perPage && itemPage * perPage + n < items.size(); n++)
-        {
-            ItemStack stack = items.get(itemPage * perPage + n);
-            int x = listX() + n % columns() * 18, y = 70 + n / columns() * 18;
-            slot(g, stack, x, y, mouseX, mouseY);
-            if (!known(stack)) {  // неоткрытые затемнены
-                g.pose().pushPose();
-                g.pose().translate(0, 0, 200);
-                g.fill(x, y, x + 17, y + 17, 0xA0120E1F);
-                g.drawString(font, "?", x + 10, y + 8, 0xFFFF8A5C, true);
-                g.pose().popPose();
-            }
-        }
-        g.drawCenteredString(font, (itemPage + 1) + "/" + pages, (listX() + width - 10) / 2, height - 20, 0xFFB9B0D6);
+        // окно и шапка
+        round(g, x + 3, y + 4, w, h, 0x60000000);
+        round(g, x, y, w, h, PURPLE);
+        round(g, x + 1, y + 1, w - 2, h - 2, BG);
+        g.fillGradient(x + 2, y + 2, x + w - 2, y + 22, 0x906B3FC0, 0x00000000);
+        g.drawString(font, "✦ РЕЦЕПТЫ", x + 10, y + 8, GOLD, true);
+        String count = "Открыто предметов: " + KNOWN.size();
+        g.drawString(font, count, x + w - 10 - font.width(count), y + 8, TEAL, false);
 
-        if (items.isEmpty()) g.drawCenteredString(font, "Ничего не найдено", (listX() + width - 10) / 2, 78, 0xFFB9B0D6);
-
-        // слева: рецепт выбранного предмета
-        int center = width / 4;
-        if (selected.isEmpty()) {
-            g.drawCenteredString(font, "Нажми на предмет справа", center, 96, 0xFFFFFFFF);
-            g.drawCenteredString(font, "ЛКМ: как сделать", center, 112, 0xFFB9B0D6);
-            g.drawCenteredString(font, "ПКМ: где нужен", center, 124, 0xFFB9B0D6);
-        } else {
-            g.drawCenteredString(font, font.plainSubstrByWidth(selected.getHoverName().getString(), width / 2 - 12), center, 72, 0xFF5EEAD4);
-            if (shown.isEmpty()) {
-                g.drawCenteredString(font, "Рецептов нет", center, 100, 0xFFB9B0D6);
-            } else {
-                recipePage = Math.max(0, Math.min(recipePage, shown.size() - 1));
-                Recipe<?> r = shown.get(recipePage);
-                ItemStack[] grid = grid(r);
-                boolean full = true;
-                for (int n = 0; n < 9; n++) {
-                    slot(g, grid[n], gridX(n), gridY(n), mouseX, mouseY);
-                    if (grid[n] == null) full = false;
-                }
-                g.drawString(font, "➜", center - 2, 113, 0xFFB57BFF, false);
-                // результат виден, если вы уже держали его или знаете все ингредиенты
-                ItemStack result = r.getResultItem(minecraft.level.registryAccess());
-                slot(g, full || known(result) ? result : null, center + 16, 108, mouseX, mouseY);
-                g.drawCenteredString(font, (recipePage + 1) + "/" + shown.size(), center, height - 20, 0xFFB9B0D6);
-            }
-        }
+        side(g, y, h);
+        main(g, x + 6, y + 23, sideX() - x - 12, h - 29);
         if (!hover.isEmpty()) g.renderTooltip(font, hover, mouseX, mouseY);
     }
 
+    /** Правая панель: поиск, фильтр и все предметы. */
+    private void side(GuiGraphics g, int y, int h) {
+        int x = sideX(), w = sideW();
+        round(g, x, y + 23, w, h - 29, PANEL);
+        round(g, x + 4, y + 26, w - 8, 15, SLOT);
+        g.drawString(font, "⌕", x + 8, y + 29, PURPLE, false);
+        if (query.isEmpty()) g.drawString(font, "поиск...", x + 19, y + 29, GREY, false);
+        search.render(g, mx, my, 0);
+        if (!query.isEmpty()) {
+            g.drawString(font, "✕", x + w - 14, y + 29, ORANGE, false);
+            hits.add(new Hit(x + w - 18, y + 26, 14, 15, () -> search.setValue(""), () -> search.setValue("")));
+        }
+        int tw = (w - 12) / 3;
+        for (int i = 0; i < 3; i++) {
+            int n = i;
+            tab(g, FILTERS[i], x + 4 + i * (tw + 2), y + 45, tw, filter == i, PURPLE, () -> { filter = n; itemPage = 0; filterItems(); });
+        }
+
+        int columns = Math.max(1, (w - 8) / 18), rows = Math.max(1, (h - 90) / 18);
+        int left = x + (w - columns * 18) / 2, top = y + 64;
+        int perPage = columns * rows, pages = Math.max(1, (items.size() + perPage - 1) / perPage);
+        itemPage = Math.max(0, Math.min(itemPage, pages - 1));
+        for (int n = 0; n < perPage; n++) {
+            int sx = left + n % columns * 18, sy = top + n / columns * 18;
+            int index = itemPage * perPage + n;
+            if (index >= items.size()) { round(g, sx, sy, 17, 17, 0xFF251E40); continue; }
+            ItemStack stack = items.get(index);
+            slot(g, stack, sx, sy);
+            if (stack.getItem() == selected) g.renderOutline(sx - 1, sy - 1, 19, 19, GOLD);
+            if (!known(stack)) {
+                g.pose().pushPose();
+                g.pose().translate(0, 0, 200);
+                g.fill(sx, sy, sx + 17, sy + 17, 0x99140F24);
+                g.drawString(font, "?", sx + 11, sy + 9, ORANGE, true);
+                g.pose().popPose();
+            }
+        }
+        pager(g, x + 4, y + h - 23, w - 8, itemPage, pages, step -> itemPage += step);
+    }
+
+    private void pager(GuiGraphics g, int x, int y, int w, int page, int pages, java.util.function.IntConsumer move) {
+        tab(g, "◀", x, y, 22, false, PURPLE, () -> move.accept(-1));
+        tab(g, "▶", x + w - 22, y, 22, false, PURPLE, () -> move.accept(1));
+        g.drawCenteredString(font, (page + 1) + " / " + pages, x + w / 2, y + 4, GREY);
+    }
+
+    /** Левая часть: выбранный предмет и его крафты. */
+    private void main(GuiGraphics g, int x, int y, int w, int h) {
+        round(g, x, y, w, h, PANEL);
+        if (selected == null) {
+            int cy = y + h / 2 - 40;
+            for (int i = 0; i < 3; i++) {
+                int sx = x + w / 2 - 28 + i * 20;
+                round(g, sx, cy, 17, 17, SLOT);
+                g.drawString(font, "?", sx + 6, cy + 5, ORANGE, true);
+            }
+            g.drawCenteredString(font, "Выбери предмет справа", x + w / 2, cy + 28, 0xFFFFFFFF);
+            g.drawCenteredString(font, "ЛКМ: как его сделать", x + w / 2, cy + 44, TEAL);
+            g.drawCenteredString(font, "ПКМ: где он нужен", x + w / 2, cy + 56, GOLD);
+            return;
+        }
+        ItemStack stack = new ItemStack(selected);
+        round(g, x + 4, y + 4, 28, 28, GOLD);
+        round(g, x + 5, y + 5, 26, 26, SLOT);
+        g.pose().pushPose();
+        g.pose().translate(x + 6, y + 6, 0);
+        g.pose().scale(1.5f, 1.5f, 1f);
+        g.renderItem(stack, 0, 0);
+        g.pose().popPose();
+        g.drawString(font, font.plainSubstrByWidth(stack.getHoverName().getString(), w - 42), x + 38, y + 8, 0xFFFFFFFF, true);
+        g.drawString(font, known(stack) ? "● уже находили" : "○ ещё не находили", x + 38, y + 20, known(stack) ? TEAL : ORANGE, false);
+
+        int half = (w - 10) / 2;
+        tab(g, "Как сделать", x + 4, y + 36, half, !uses, GOLD, () -> select(selected, false));
+        tab(g, "Где нужен", x + 6 + half, y + 36, half, uses, GOLD, () -> select(selected, true));
+        tab(g, "Открытые (" + open.size() + ")", x + 4, y + 54, half, !showClosed, TEAL, () -> { showClosed = false; cardPage = 0; });
+        tab(g, "Неоткрытые (" + closed.size() + ")", x + 6 + half, y + 54, half, showClosed, ORANGE, () -> { showClosed = true; cardPage = 0; });
+
+        List<Recipe<?>> list = showClosed ? closed : open;
+        int top = y + 73, areaW = w - 8, areaH = h - 73 - 22;
+        int columns = Math.max(1, areaW / 108), rows = Math.max(1, areaH / 64);
+        int cw = (areaW - (columns - 1) * 4) / columns, ch = Math.min(90, (areaH - (rows - 1) * 4) / rows);
+        int perPage = columns * rows, pages = Math.max(1, (list.size() + perPage - 1) / perPage);
+        cardPage = Math.max(0, Math.min(cardPage, pages - 1));
+        if (list.isEmpty())
+            g.drawCenteredString(font, showClosed ? "Тут всё открыто!" : "Пока нет открытых крафтов", x + w / 2, top + areaH / 2 - 4, GREY);
+        for (int n = 0; n < perPage && cardPage * perPage + n < list.size(); n++)
+            card(g, list.get(cardPage * perPage + n), x + 4 + n % columns * (cw + 4), top + n / columns * (ch + 4), cw, ch);
+        pager(g, x + 4, y + h - 18, w - 8, cardPage, pages, step -> cardPage += step);
+    }
+
+    // ---------- управление ----------
+
     @Override
-    public boolean mouseScrolled(double mx, double my, double dx, double dy) {
-        int step = dy > 0 ? -1 : 1;
-        if (mx >= listX()) itemPage += step;
-        else recipePage += step;
-        return true;
+    public boolean mouseClicked(double clickX, double clickY, int button) {
+        if (button <= 1)
+            for (Hit hit : List.copyOf(hits))
+                if (clickX >= hit.x() && clickX < hit.x() + hit.w() && clickY >= hit.y() && clickY < hit.y() + hit.h()) {
+                    (button == 1 ? hit.right() : hit.left()).run();
+                    return true;
+                }
+        return super.mouseClicked(clickX, clickY, button);
     }
 
     @Override
-    public boolean mouseClicked(double mx, double my, int button) {
-        if (super.mouseClicked(mx, my, button)) return true;
-        if (button > 1) return false;
-        // клик по списку справа
-        int column = (int) Math.floor((mx - listX()) / 18), row = (int) Math.floor((my - 70) / 18);
-        if (column >= 0 && column < columns() && row >= 0 && row < rows()) {
-            int index = itemPage * columns() * rows() + row * columns() + column;
-            if (index < items.size()) { select(items.get(index), button == 1); return true; }
-        }
-        // клик по ингредиенту или результату открывает уже его рецепт
-        if (selected.isEmpty() || shown.isEmpty()) return false;
-        Recipe<?> r = shown.get(recipePage);
-        ItemStack[] grid = grid(r);
-        for (int n = 0; n < 9; n++)
-            if (grid[n] != null && !grid[n].isEmpty() && mx >= gridX(n) && mx < gridX(n) + 18 && my >= gridY(n) && my < gridY(n) + 18) {
-                select(grid[n], button == 1);
-                return true;
-            }
-        ItemStack result = r.getResultItem(minecraft.level.registryAccess());
-        if (known(result) && mx >= width / 4 + 16 && mx < width / 4 + 34 && my >= 108 && my < 126) {
-            select(result, button == 1);
-            return true;
-        }
-        return false;
+    public boolean mouseScrolled(double scrollX, double scrollY, double dx, double dy) {
+        int step = dy > 0 ? -1 : 1;
+        if (scrollX >= sideX()) itemPage += step;
+        else cardPage += step;
+        return true;
     }
 
     @Override
