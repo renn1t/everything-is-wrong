@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "netak",
+  "version": "1.0.6",
+  "name": "Everything Is Wrong",
+  "description": "Recipes and block drops are shuffled, and every block and mob hides a surprise. Discover it together with a friend.",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "ru.netak.Netak"
+    ],
+    "client": [
+      "ru.netak.NetakClient"
+    ]
+  },
+  "depends": {
+    "minecraft": "1.21.1",
+    "fabricloader": ">=0.16.0",
+    "fabric-api": "*",
+    "java": ">=21"
+  }
+}
