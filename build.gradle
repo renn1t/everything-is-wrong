@@ -1,5 +1,6 @@
 plugins { id 'fabric-loom' version '1.10-SNAPSHOT' }
-version = '1.0.3'
+version = '1.0.6'
+base { archivesName = 'EverythingIsWrong' }
 group = 'ru.netak'
 dependencies {
     minecraft 'com.mojang:minecraft:1.21.1'
